@@ -4538,6 +4538,30 @@ async def test_seq_abatch_return_exceptions(mocker: MockerFixture) -> None:
     assert [r.error for r in parent_run_qux.child_runs] == [None, None, None, None]
 
 
+async def test_atransform_stream_with_config_propagates_setup_error(
+    mocker: MockerFixture,
+) -> None:
+    """A failure before the transformer's iterator is created must propagate.
+
+    Regression test: `_atransform_stream_with_config` used to reference its
+    `iterator_` local in a `finally` block without initializing it first. If
+    something raised before that local was assigned (e.g. `accepts_config`,
+    `accepts_run_manager`, or entering `set_config_context`), the `finally`
+    check masked the real error with an unrelated `UnboundLocalError`/
+    `NameError`, hiding the true cause of the failure from the caller.
+    """
+    mocker.patch(
+        "langchain_core.runnables.base.accepts_config",
+        side_effect=ValueError("boom-before-iterator-created"),
+    )
+
+    chain = RunnableLambda(lambda x: x) | RunnableLambda(lambda x: x)
+
+    with pytest.raises(ValueError, match="boom-before-iterator-created"):
+        async for _ in chain.astream("hello"):
+            pass
+
+
 def test_runnable_branch_init() -> None:
     """Verify that runnable branch gets initialized properly."""
     add = RunnableLambda[int, int](lambda x: x + 1)

@@ -2642,6 +2642,13 @@ class Runnable(ABC, Generic[Input, Output]):
             run_id=config.pop("run_id", None),
             defers_inputs=defers_inputs,
         )
+        # Declared before the `try` so the `finally` below can safely check it even
+        # if an exception is raised before the transformer's iterator is created
+        # (e.g. from `patch_config`, `accepts_config`/`accepts_run_manager`, or
+        # entering `set_config_context`). Leaving this unset let that check raise
+        # `UnboundLocalError`, which masked the real exception instead of letting
+        # it propagate to the caller.
+        iterator_: AsyncIterator[Output] | None = None
         try:
             child_config = patch_config(config, callbacks=run_manager.get_child())
             if accepts_config(transformer):
