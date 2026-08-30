@@ -2,6 +2,7 @@ import base64
 import json
 import math
 import re
+import time
 from collections.abc import Callable, Sequence
 from typing import Any, TypedDict
 
@@ -137,6 +138,46 @@ def test_merge_messages_tool_messages() -> None:
     actual = merge_message_runs(messages)
     assert actual == messages
     assert messages == messages_model_copy
+
+
+def test_merge_message_runs_content_is_linear_in_run_length() -> None:
+    """Merging a run of content-block messages should not be quadratic.
+
+    Regression test for https://github.com/langchain-ai/langchain/issues/38217:
+    `merge_message_runs` used to merge a run pairwise, converting the growing
+    accumulator back into a chunk and re-validating/re-serializing it with
+    Pydantic on every step, making merging an n-message run of list/
+    content-block messages `O(n^2)`.
+
+    Time n=4000 against n=1000 (4x the run length) and assert the ratio stays
+    well under the ~16x a true quadratic blowup would show, with generous
+    slack for CI noise. Sizes are chosen to keep the small-`n` timing well
+    above measurement/scheduling noise (this runs under parallel, possibly
+    loaded, CI workers) while staying fast.
+    """
+
+    def _time_merge(n: int) -> float:
+        messages = [HumanMessage([{"type": "text", "text": f"m{i}"}]) for i in range(n)]
+        start = time.perf_counter()
+        merge_message_runs(messages)
+        return time.perf_counter() - start
+
+    # Warm up (import machinery, JIT-ish caches, etc.) before timing.
+    for _ in range(3):
+        _time_merge(1000)
+
+    small_n, large_n = 1000, 4000
+    # Take the best of a few runs on each side to reduce CI noise.
+    small_time = min(_time_merge(small_n) for _ in range(5))
+    large_time = min(_time_merge(large_n) for _ in range(5))
+
+    ratio = large_time / max(small_time, 1e-6)
+    assert ratio < 10, (
+        f"merge_message_runs appears superlinear in run length: {small_n} "
+        f"messages took {small_time:.4f}s, {large_n} messages "
+        f"({large_n // small_n}x as many) took {large_time:.4f}s "
+        f"({ratio:.1f}x as long)."
+    )
 
 
 class FilterFields(TypedDict):

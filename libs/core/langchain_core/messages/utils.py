@@ -30,7 +30,7 @@ from typing import (
 )
 from xml.sax.saxutils import escape, quoteattr
 
-from pydantic import Discriminator, Field, Tag
+from pydantic import Discriminator, Field, Tag, ValidationError
 
 from langchain_core.exceptions import ErrorCode, create_message
 from langchain_core.messages.ai import AIMessage, AIMessageChunk
@@ -1105,26 +1105,113 @@ def merge_message_runs(
         return []
     messages = convert_to_messages(messages)
     merged: list[BaseMessage] = []
+    run: list[BaseMessage] = []
     for msg in messages:
-        last = merged.pop() if merged else None
-        if not last:
-            merged.append(msg)
-        elif isinstance(msg, ToolMessage) or not isinstance(msg, last.__class__):
-            merged.extend([last, msg])
+        if (
+            run
+            and not isinstance(msg, ToolMessage)
+            and isinstance(msg, run[0].__class__)
+        ):
+            run.append(msg)
         else:
-            last_chunk = _msg_to_chunk(last)
-            curr_chunk = _msg_to_chunk(msg)
-            if curr_chunk.response_metadata:
-                curr_chunk.response_metadata.clear()
-            if (
-                isinstance(last_chunk.content, str)
-                and isinstance(curr_chunk.content, str)
-                and last_chunk.content
-                and curr_chunk.content
-            ):
-                last_chunk.content += chunk_separator
-            merged.append(_chunk_to_msg(last_chunk + curr_chunk))
+            if run:
+                merged.append(_merge_message_run(run, chunk_separator))
+            run = [msg]
+    if run:
+        merged.append(_merge_message_run(run, chunk_separator))
     return merged
+
+
+def _merge_message_run(run: list[BaseMessage], chunk_separator: str) -> BaseMessage:
+    """Merge a run of consecutive same-type, non-`ToolMessage` messages.
+
+    The run is merged in a single pass: each message is converted to a chunk
+    once, content and metadata are combined across the whole run, and the
+    final message is built with a single Pydantic construction. This keeps
+    merging linear in the length of the run.
+
+    The previous implementation folded the run pairwise, converting the
+    growing accumulator back into a chunk and re-merging it with each new
+    chunk on every step. That re-validated and re-serialized the accumulator
+    with Pydantic on every iteration, which is `O(n)` work repeated `n` times
+    for a run of length `n`, i.e. `O(n^2)` overall.
+
+    Args:
+        run: A non-empty run of consecutive messages that are all the same
+            type and not `ToolMessage`s.
+        chunk_separator: String inserted between two consecutive string
+            contents being merged.
+
+    Returns:
+        The single merged message. If `run` has only one message, that
+        message is returned unchanged.
+    """
+    if len(run) == 1:
+        return run[0]
+
+    chunks = [_msg_to_chunk(msg) for msg in run]
+
+    # Fold the leading run of plain-string contents into `chunks[0]`,
+    # inserting `chunk_separator` between adjacent non-empty strings. This
+    # reproduces what the previous pairwise loop did by mutating the growing
+    # accumulator's content immediately before each merge step. Once a
+    # non-string (content-block list) content is reached, contents are left
+    # untouched from there on, matching the previous behavior of only ever
+    # inserting a separator while the *accumulated* content was still a
+    # plain string.
+    prefix_end = len(chunks)
+    for i, chunk in enumerate(chunks):
+        if not isinstance(chunk.content, str):
+            prefix_end = i
+            break
+    if prefix_end > 1:
+        merged_str = cast("str", chunks[0].content)
+        for chunk in chunks[1:prefix_end]:
+            content = cast("str", chunk.content)
+            if merged_str and content:
+                merged_str += chunk_separator
+            merged_str += content
+            chunk.content = ""
+        chunks[0].content = merged_str
+
+    # Only the first message's `response_metadata` is kept in the merged
+    # result, matching the previous behavior of clearing every "current"
+    # chunk's `response_metadata` right before folding it into the
+    # accumulator.
+    for chunk in chunks[1:]:
+        if chunk.response_metadata:
+            chunk.response_metadata.clear()
+
+    # `merge_content` merges a list `content` in place (via `.append`/index
+    # assignment) rather than copying it, so a failed construction attempt
+    # below could otherwise leave `chunks[0].content` partially merged before
+    # we fall back to retrying pairwise. Snapshot it so it can be restored.
+    first_content = chunks[0].content
+    first_content_snapshot = (
+        list(first_content) if isinstance(first_content, list) else None
+    )
+
+    try:
+        # Single construction for the whole run: `BaseMessageChunk.__add__`
+        # (and `AIMessageChunk`'s `add_ai_message_chunks` override) support
+        # adding a list of chunks in one call, merging content/metadata
+        # across all of them and validating the result only once.
+        merged_chunk = chunks[0] + chunks[1:]
+    except ValidationError:
+        # A handful of message chunk subclasses (e.g. `FunctionMessageChunk`,
+        # `ChatMessageChunk`) only override `__add__` for a single other
+        # chunk and fall back to `BaseMessageChunk`'s list handling for a
+        # list of others, which doesn't carry required fields like `name` or
+        # `role` through. Fall back to folding the run pairwise -- using the
+        # already-built chunks, so still without the repeated
+        # `_msg_to_chunk`/`_chunk_to_msg` round trips that made the original
+        # implementation quadratic -- for just these subclasses.
+        if first_content_snapshot is not None:
+            chunks[0].content = first_content_snapshot
+        merged_chunk = chunks[0]
+        for chunk in chunks[1:]:
+            merged_chunk = merged_chunk + chunk
+    return _chunk_to_msg(merged_chunk)
 
 
 # TODO: Update so validation errors (for token_counter, for example) are raised on
