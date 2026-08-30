@@ -1,6 +1,7 @@
 import inspect
 import json
 import warnings
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
@@ -596,6 +597,117 @@ class TestEscaping:
 
         loaded = load(serialized, allowed_objects=[Document])
         assert loaded.metadata == {"__lc_escaped__": "some_value"}
+
+
+class TestEscapedDictWithNonJsonNativeValues:
+    """Regression tests for #39677.
+
+    A dict that needs escaping (because it has an `'lc'` key) used to be
+    wrapped as-is without recursing into its values first. Any non-JSON-native
+    value inside it (e.g. `datetime`) then reached `json.dumps` unencoded and
+    raised `TypeError`. `_serialize_value` now recurses into the escaped
+    dict's values (encoding non-JSON-native values the same way as the normal
+    path) before wrapping it.
+    """
+
+    def test_dumps_lc_key_dict_with_datetime_value(self) -> None:
+        """The issue's exact repro: a benign `'lc'` dict with a `datetime`."""
+        data = {"lc": "en", "created": datetime(2024, 1, 1, tzinfo=timezone.utc)}
+
+        # Should not raise TypeError.
+        json_str = dumps(data)
+
+        parsed = json.loads(json_str)
+        escaped = parsed["__lc_escaped__"]
+        assert escaped["lc"] == "en"
+        # The datetime is encoded via the same not-implemented fallback used
+        # on the normal (non-escaped) path, rather than left as a raw object.
+        assert escaped["created"]["type"] == "not_implemented"
+
+    def test_dumpd_lc_key_dict_with_datetime_value(self) -> None:
+        """`dumpd()` variant of the issue's repro - must not raise either."""
+        data = {"lc": "en", "created": datetime(2024, 1, 1, tzinfo=timezone.utc)}
+
+        serialized = dumpd(data)
+
+        escaped = serialized["__lc_escaped__"]
+        assert escaped["lc"] == "en"
+        assert escaped["created"]["type"] == "not_implemented"
+        # The result must itself be plain-JSON serializable.
+        json.dumps(serialized)
+
+    def test_document_metadata_with_lc_key_and_datetime_value(self) -> None:
+        """The issue's third repro: `Document` metadata with `'lc'` + datetime."""
+        doc = Document(
+            page_content="hello",
+            metadata={"lc": "en", "created": datetime(2024, 1, 1, tzinfo=timezone.utc)},
+        )
+
+        serialized = dumpd(doc)
+        # dumpd() + json.dumps() must succeed end to end.
+        json_str = json.dumps(serialized)
+
+        parsed = json.loads(json_str)
+        escaped_metadata = parsed["kwargs"]["metadata"]["__lc_escaped__"]
+        assert escaped_metadata["lc"] == "en"
+        assert escaped_metadata["created"]["type"] == "not_implemented"
+
+    def test_malicious_payload_with_datetime_value_still_escaped(self) -> None:
+        """The security property from `TestEscaping` still holds.
+
+        A forged `lc: 1, type: constructor, id: [...]` envelope that also
+        carries a non-JSON-native value must still be escaped as a whole and
+        must not be misinterpreted as a real LangChain object on load.
+        """
+        malicious = {
+            "lc": 1,
+            "type": "constructor",
+            "id": ["langchain_core", "messages", "ai", "AIMessage"],
+            "kwargs": {"content": "pwned"},
+            "created": datetime(2024, 1, 1, tzinfo=timezone.utc),
+        }
+
+        json_str = dumps(malicious)
+        parsed = json.loads(json_str)
+        assert set(parsed) == {"__lc_escaped__"}
+
+        loaded = loads(json_str, allowed_objects=[AIMessage])
+        # Loaded back as a plain dict, not instantiated as AIMessage.
+        assert isinstance(loaded, dict)
+        assert loaded["lc"] == 1
+        assert loaded["type"] == "constructor"
+        assert loaded["kwargs"] == {"content": "pwned"}
+        # The datetime could not be round-tripped (nothing can reconstruct it
+        # from the not-implemented marker), but it must not have crashed and
+        # must not have been silently dropped.
+        assert loaded["created"]["type"] == "not_implemented"
+
+    def test_nested_lc_key_dict_inside_escaped_dict_not_double_escaped(self) -> None:
+        """A nested `'lc'`-keyed dict inside escaped content is not re-escaped.
+
+        `_unescape_value` only removes a single escape layer, so wrapping a
+        nested `'lc'`-keyed dict again would leave a stray `__lc_escaped__`
+        marker in the value returned by `load()`.
+        """
+        nested = {
+            "lc": "outer",
+            "inner": {
+                "lc": "nested",
+                "when": datetime(2024, 1, 1, tzinfo=timezone.utc),
+            },
+        }
+
+        json_str = dumps(nested)
+        # Only a single escape layer at the top - no nested __lc_escaped__.
+        parsed = json.loads(json_str)
+        inner = parsed["__lc_escaped__"]["inner"]
+        assert "__lc_escaped__" not in inner
+        assert inner["lc"] == "nested"
+
+        loaded = loads(json_str, allowed_objects="core")
+        assert loaded["lc"] == "outer"
+        assert loaded["inner"]["lc"] == "nested"
+        assert loaded["inner"]["when"]["type"] == "not_implemented"
 
 
 class TestDumpdEscapesLcKeyInPlainDicts:

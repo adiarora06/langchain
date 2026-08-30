@@ -66,7 +66,7 @@ def _is_escaped_dict(obj: dict[str, Any]) -> bool:
     return len(obj) == 1 and _LC_ESCAPED_KEY in obj
 
 
-def _serialize_value(obj: Any) -> Any:
+def _serialize_value(obj: Any, *, _inside_escaped: bool = False) -> Any:
     """Serialize a value with escaping of user dicts.
 
     Called recursively on kwarg values to escape any plain dicts that could be confused
@@ -74,6 +74,15 @@ def _serialize_value(obj: Any) -> Any:
 
     Args:
         obj: The value to serialize.
+        _inside_escaped: Whether `obj` is already nested inside a dict that has
+            been (or is being) escaped. Escaped content is returned as-is by
+            `_unescape_value` during deserialization -- it only strips a single
+            escape layer and does not recurse further. So once we are inside an
+            escaped dict, any further `'lc'`-keyed dicts we encounter must NOT be
+            wrapped again (a second escape marker would never be removed and
+            would leak into the deserialized value). We still need to recurse to
+            encode non-JSON-native leaf values (e.g. `datetime`) so `json.dumps`
+            does not raise; we just skip the escaping step itself.
 
     Returns:
         The serialized value with user dicts escaped as needed.
@@ -86,15 +95,25 @@ def _serialize_value(obj: Any) -> Any:
             # if keys are not json serializable
             return to_json_not_implemented(obj)
         # Check if dict needs escaping BEFORE recursing into values.
-        # If it needs escaping, wrap it as-is - the contents are user data that
-        # will be returned as-is during deserialization (no instantiation).
-        # This prevents re-escaping of already-escaped nested content.
-        if _needs_escaping(obj):
-            return _escape_dict(obj)
-        # Safe dict (no 'lc' key) - recurse into values
-        return {k: _serialize_value(v) for k, v in obj.items()}
+        # If it needs escaping, recurse into its values first (so any
+        # non-JSON-native values are encoded the same way as on the normal
+        # path) and THEN wrap the result as-is - the contents are user data
+        # that will be returned as-is during deserialization (no
+        # instantiation). Nested dicts are not re-escaped (see
+        # `_inside_escaped`), which prevents re-escaping of already-escaped
+        # nested content.
+        if not _inside_escaped and _needs_escaping(obj):
+            return _escape_dict(
+                {k: _serialize_value(v, _inside_escaped=True) for k, v in obj.items()}
+            )
+        # Safe dict (no 'lc' key), or already inside escaped content -
+        # recurse into values
+        return {
+            k: _serialize_value(v, _inside_escaped=_inside_escaped)
+            for k, v in obj.items()
+        }
     if isinstance(obj, (list, tuple)):
-        return [_serialize_value(item) for item in obj]
+        return [_serialize_value(item, _inside_escaped=_inside_escaped) for item in obj]
     if isinstance(obj, (str, int, float, bool, type(None))):
         return obj
 
