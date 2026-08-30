@@ -1,7 +1,7 @@
 """Test functionality related to prompts."""
 
 import re
-from collections import ChainMap, UserDict
+from collections import ChainMap, OrderedDict, UserDict
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
@@ -259,6 +259,65 @@ def test_mustache_prompt_with_non_dict_mapping() -> None:
     assert prompt.format(user=ChainMap({"name": "Alice"})) == "Hello Alice"
     assert prompt.format(user=UserDict({"name": "Alice"})) == "Hello Alice"
     assert prompt.format(user=MappingProxyType({"name": "Alice"})) == "Hello Alice"
+
+
+@pytest.mark.parametrize(
+    "mapping_type", [dict, OrderedDict, ChainMap, UserDict, MappingProxyType]
+)
+def test_invoke_accepts_non_dict_mapping_single_variable(mapping_type: type) -> None:
+    """Test single-variable prompts accept any `Mapping`, not just `dict`.
+
+    Regression test for https://github.com/langchain-ai/langchain/issues/39743:
+    a non-`dict` `Mapping` (e.g. `ChainMap`, `UserDict`, `MappingProxyType`) used
+    to be treated as an opaque single value and stringified into the template
+    wholesale instead of being unpacked into its `name` key.
+    """
+    prompt = PromptTemplate.from_template("Hello {name}")
+    mapping = mapping_type({"name": "Alice"})
+    assert prompt.invoke(mapping).to_string() == "Hello Alice"
+
+
+@pytest.mark.parametrize(
+    "mapping_type", [dict, OrderedDict, ChainMap, UserDict, MappingProxyType]
+)
+async def test_ainvoke_accepts_non_dict_mapping_single_variable(
+    mapping_type: type,
+) -> None:
+    """Async counterpart of `test_invoke_accepts_non_dict_mapping_single_variable`."""
+    prompt = PromptTemplate.from_template("Hello {name}")
+    mapping = mapping_type({"name": "Alice"})
+    result = await prompt.ainvoke(mapping)
+    assert result.to_string() == "Hello Alice"
+
+
+@pytest.mark.parametrize(
+    "mapping_type", [dict, OrderedDict, ChainMap, UserDict, MappingProxyType]
+)
+def test_invoke_accepts_non_dict_mapping_multiple_variables(
+    mapping_type: type,
+) -> None:
+    """Test multi-variable prompts accept any `Mapping`, not just `dict`.
+
+    Regression test for https://github.com/langchain-ai/langchain/issues/39743:
+    a non-`dict` `Mapping` used to raise a `TypeError` claiming a mapping type
+    was expected as input, even though a mapping was provided.
+    """
+    prompt = PromptTemplate.from_template("Hello {name}, you are {age}")
+    mapping = mapping_type({"name": "Alice", "age": 30})
+    assert prompt.invoke(mapping).to_string() == "Hello Alice, you are 30"
+
+
+@pytest.mark.parametrize(
+    "mapping_type", [dict, OrderedDict, ChainMap, UserDict, MappingProxyType]
+)
+async def test_ainvoke_accepts_non_dict_mapping_multiple_variables(
+    mapping_type: type,
+) -> None:
+    """Async version of `test_invoke_accepts_non_dict_mapping_multiple_variables`."""
+    prompt = PromptTemplate.from_template("Hello {name}, you are {age}")
+    mapping = mapping_type({"name": "Alice", "age": 30})
+    result = await prompt.ainvoke(mapping)
+    assert result.to_string() == "Hello Alice, you are 30"
 
 
 def test_prompt_from_template_with_partial_variables() -> None:
