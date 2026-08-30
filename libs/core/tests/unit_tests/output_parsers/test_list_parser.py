@@ -160,6 +160,39 @@ def test_markdown_list() -> None:
         assert list(parser.transform(iter([text]))) == expectedlist
 
 
+def test_markdown_list_plus_bullet() -> None:
+    """Test that `+` is treated as a valid bullet marker, per CommonMark.
+
+    Regression test for https://github.com/langchain-ai/langchain/issues/39900.
+    """
+    parser = MarkdownListOutputParser()
+    text1 = "Items:\n+ foo\n+ bar\n+ baz"
+
+    text2 = "Items:\n- foo\n* bar\n+ baz"
+
+    for text, expected in [
+        (text1, ["foo", "bar", "baz"]),
+        (text2, ["foo", "bar", "baz"]),
+    ]:
+        expectedlist = [[a] for a in expected]
+        assert parser.parse(text) == expected
+        assert add(parser.transform(t for t in text)) == (expected or None)
+        assert list(parser.transform(t for t in text)) == expectedlist
+        assert (
+            list(parser.transform(t for t in text.splitlines(keepends=True)))
+            == expectedlist
+        )
+        assert (
+            list(
+                parser.transform(
+                    " " + t if i > 0 else t for i, t in enumerate(text.split(" "))
+                )
+            )
+            == expectedlist
+        )
+        assert list(parser.transform(iter([text]))) == expectedlist
+
+
 T = TypeVar("T")
 
 
@@ -243,6 +276,47 @@ async def test_numbered_list_async() -> None:
         (text1, ["foo", "bar", "baz"]),
         (text2, ["apple", "banana", "cherry"]),
         (text3, []),
+    ]:
+        expectedlist = [[a] for a in expected]
+        assert await parser.aparse(text) == expected
+        assert await aadd(parser.atransform(aiter_from_iter(t for t in text))) == (
+            expected or None
+        )
+        assert [
+            a async for a in parser.atransform(aiter_from_iter(t for t in text))
+        ] == expectedlist
+        assert [
+            a
+            async for a in parser.atransform(
+                aiter_from_iter(t for t in text.splitlines(keepends=True))
+            )
+        ] == expectedlist
+        assert [
+            a
+            async for a in parser.atransform(
+                aiter_from_iter(
+                    " " + t if i > 0 else t for i, t in enumerate(text.split(" "))
+                )
+            )
+        ] == expectedlist
+        assert [
+            a async for a in parser.atransform(aiter_from_iter([text]))
+        ] == expectedlist
+
+
+async def test_markdown_list_plus_bullet_async() -> None:
+    """Test that `+` is treated as a valid bullet marker, per CommonMark.
+
+    Regression test for https://github.com/langchain-ai/langchain/issues/39900.
+    """
+    parser = MarkdownListOutputParser()
+    text1 = "Items:\n+ foo\n+ bar\n+ baz"
+
+    text2 = "Items:\n- foo\n* bar\n+ baz"
+
+    for text, expected in [
+        (text1, ["foo", "bar", "baz"]),
+        (text2, ["foo", "bar", "baz"]),
     ]:
         expectedlist = [[a] for a in expected]
         assert await parser.aparse(text) == expected
