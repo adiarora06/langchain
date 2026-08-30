@@ -28,6 +28,7 @@ from langchain_core.prompts.chat import (
     SystemMessagePromptTemplate,
     _convert_to_message_template,
 )
+from langchain_core.prompts.dict import DictPromptTemplate
 from langchain_core.prompts.message import BaseMessagePromptTemplate
 from langchain_core.prompts.string import PromptTemplateFormat
 from langchain_core.utils.pydantic import PYDANTIC_VERSION
@@ -1040,6 +1041,49 @@ async def test_chat_tmpl_from_messages_multipart_formatting_with_path() -> None:
             in_mem=in_mem_,
             file_path="some/path",
         )
+
+
+async def test_chat_tmpl_from_messages_multipart_dict_aformat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`aformat_messages` must await `DictPromptTemplate.aformat`, not `format`.
+
+    Regression test for https://github.com/langchain-ai/langchain/issues/39835,
+    where the `DictPromptTemplate` branch of the multimodal async formatting
+    loop called the synchronous `format` instead of awaiting `aformat`,
+    silently bypassing any async override on that branch (unlike its
+    `StringPromptTemplate` and `ImagePromptTemplate` siblings, which already
+    awaited their async formatters correctly).
+    """
+    calls: list[str] = []
+    original_format = DictPromptTemplate.format
+    original_aformat = DictPromptTemplate.aformat
+
+    def traced_format(self: DictPromptTemplate, **kwargs: Any) -> dict[str, Any]:
+        calls.append("format")
+        return original_format(self, **kwargs)
+
+    async def traced_aformat(self: DictPromptTemplate, **kwargs: Any) -> dict[str, Any]:
+        calls.append("aformat")
+        return await original_aformat(self, **kwargs)
+
+    monkeypatch.setattr(DictPromptTemplate, "format", traced_format)
+    monkeypatch.setattr(DictPromptTemplate, "aformat", traced_aformat)
+
+    template = ChatPromptTemplate.from_messages(
+        [("human", [{"type": "text", "text": "{q}"}, {"my_field": "{q}"}])]
+    )
+
+    calls.clear()
+    sync_messages = template.format_messages(q="hi")
+    assert calls == ["format"]
+
+    calls.clear()
+    async_messages = await template.aformat_messages(q="hi")
+    assert calls[0] == "aformat"
+
+    # The formatted output is unchanged by which path was used.
+    assert sync_messages == async_messages
 
 
 def test_messages_placeholder() -> None:
