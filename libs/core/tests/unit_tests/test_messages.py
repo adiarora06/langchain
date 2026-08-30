@@ -150,6 +150,55 @@ def test_message_chunks() -> None:
         ],
     )
 
+    # A chunk that resends the same, already-known, non-empty `name` (as some
+    # providers do on every delta rather than only the first) must not get
+    # concatenated onto itself.
+    assert (
+        AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                create_tool_call_chunk(name="tool1", args="", id="1", index=0)
+            ],
+        )
+        + AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                create_tool_call_chunk(
+                    name="tool1", args='{"arg1": "val', id=None, index=0
+                )
+            ],
+        )
+        + AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                create_tool_call_chunk(name="tool1", args='ue"}', id=None, index=0)
+            ],
+        )
+    ) == AIMessageChunk(
+        content="",
+        tool_call_chunks=[
+            create_tool_call_chunk(
+                name="tool1", args='{"arg1": "value"}', id="1", index=0
+            )
+        ],
+    )
+
+    # A first-arriving chunk with a real `name` must still set it.
+    assert (
+        AIMessageChunk(content="", tool_call_chunks=[])
+        + AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                create_tool_call_chunk(name="tool1", args="{}", id="1", index=0)
+            ],
+        )
+    ) == AIMessageChunk(
+        content="",
+        tool_call_chunks=[
+            create_tool_call_chunk(name="tool1", args="{}", id="1", index=0)
+        ],
+    )
+
     assert (
         AIMessageChunk(
             content="",

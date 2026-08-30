@@ -129,6 +129,13 @@ def test_check_package_version(
         # Other integer fields should still be summed (e.g., token counts)
         ({"tokens": 10}, {"tokens": 5}, {"tokens": 15}),
         ({"count": 1}, {"count": 2}, {"count": 3}),
+        # 'name' repeated verbatim (e.g. a provider resending the tool name on
+        # every streamed delta) should not be concatenated onto itself.
+        ({"name": "my_tool"}, {"name": "my_tool"}, {"name": "my_tool"}),
+        # A first-arriving 'name' should still be set from an empty left value.
+        ({"name": ""}, {"name": "my_tool"}, {"name": "my_tool"}),
+        # Genuinely different 'name' values still concatenate (no data loss).
+        ({"name": "foo"}, {"name": "bar"}, {"name": "foobar"}),
         # Differing booleans must not silently coerce to `int` (e.g. `True + False`).
         (
             {"a": True},
