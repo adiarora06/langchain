@@ -62,6 +62,28 @@ async def test_add_by_ids() -> None:
     assert sorted(vectorstore.store.keys()) == ["1", "2", "3", "4", "5", "6"]
 
 
+def test_default_add_texts_raises_for_mismatched_ids() -> None:
+    """Regression test for https://github.com/langchain-ai/langchain/issues/38203.
+
+    `add_texts` (inherited from the base `VectorStore.add_texts` default
+    implementation) must raise a `ValueError`, as documented, when fewer
+    `ids` are supplied than `texts` -- rather than silently truncating the
+    batch via `zip(..., strict=False)`.
+    """
+    store = InMemoryVectorStore(embedding=DeterministicFakeEmbedding(size=3))
+
+    with pytest.raises(ValueError, match="ids"):
+        store.add_texts(["a", "b"], ids=["only-one"])
+
+    # Nothing should have been added on the error path.
+    assert store.store == {}
+
+    # The matched-length case should still work fine.
+    ids = store.add_texts(["a", "b"], ids=["1", "2"])
+    assert ids == ["1", "2"]
+    assert sorted(store.store.keys()) == ["1", "2"]
+
+
 async def test_inmemory_mmr() -> None:
     """Test MMR search."""
     texts = ["foo", "foo", "fou", "foy"]

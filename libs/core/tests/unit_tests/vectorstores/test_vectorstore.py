@@ -178,6 +178,44 @@ def test_default_add_texts(vs_class: type[VectorStore]) -> None:
     ]
 
 
+def test_default_add_texts_raises_for_mismatched_ids() -> None:
+    """The base `add_texts` delegates to `add_documents`.
+
+    It should raise a `ValueError` (as documented) instead of silently
+    truncating `texts` to `len(ids)` via `zip(..., strict=False)`.
+    """
+    store = CustomAddDocumentsVectorstore()
+
+    with pytest.raises(ValueError, match="ids"):
+        store.add_texts(["hello", "world"], ids=["1"])
+
+    # Nothing should have been added on the error path.
+    assert store.store == {}
+
+    # The matched-length case should still work fine.
+    assert store.add_texts(["hello", "world"], ids=["1", "2"]) == ["1", "2"]
+    assert store.get_by_ids(["1", "2"]) == [
+        Document(id="1", page_content="hello"),
+        Document(id="2", page_content="world"),
+    ]
+
+
+async def test_default_aadd_texts_raises_for_mismatched_ids() -> None:
+    """Async counterpart of `test_default_add_texts_raises_for_mismatched_ids`."""
+    store = CustomAddDocumentsVectorstore()
+
+    with pytest.raises(ValueError, match="ids"):
+        await store.aadd_texts(["hello", "world"], ids=["1"])
+
+    assert store.store == {}
+
+    assert await store.aadd_texts(["hello", "world"], ids=["1", "2"]) == ["1", "2"]
+    assert await store.aget_by_ids(["1", "2"]) == [
+        Document(id="1", page_content="hello"),
+        Document(id="2", page_content="world"),
+    ]
+
+
 @pytest.mark.parametrize(
     "vs_class", [CustomAddTextsVectorstore, CustomAddDocumentsVectorstore]
 )
