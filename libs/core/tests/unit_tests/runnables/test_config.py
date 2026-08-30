@@ -1,6 +1,6 @@
 import json
 import uuid
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from typing import Any, cast
 
 import pytest
@@ -15,6 +15,7 @@ from langchain_core.callbacks.stdout import StdOutCallbackHandler
 from langchain_core.callbacks.streaming_stdout import StreamingStdOutCallbackHandler
 from langchain_core.runnables import RunnableBinding, RunnablePassthrough
 from langchain_core.runnables.config import (
+    ContextThreadPoolExecutor,
     RunnableConfig,
     _get_langsmith_inheritable_metadata_from_config,
     _merge_metadata_dicts,
@@ -414,3 +415,63 @@ class TestMergeMetadataDicts:
         assert merged["metadata"] == {
             "lc_versions": {"a": "1", "b": "2", "c": "3"},
         }
+
+
+class TestContextThreadPoolExecutorMap:
+    """Regression tests for `ContextThreadPoolExecutor.map`.
+
+    See https://github.com/langchain-ai/langchain/issues/39211: `map` used
+    to preallocate a list of copied contexts by calling `len(iterables[0])`,
+    which raised a `TypeError` for generators and other unsized iterables.
+    """
+
+    def test_map_accepts_generator_input(self) -> None:
+        def gen() -> Any:
+            yield 1
+            yield 2
+            yield 3
+
+        with ContextThreadPoolExecutor() as executor:
+            result = list(executor.map(lambda x: x * x, gen()))
+
+        assert result == [1, 4, 9]
+
+    def test_map_accepts_generator_as_non_first_iterable(self) -> None:
+        def gen() -> Any:
+            yield 10
+            yield 20
+            yield 30
+
+        with ContextThreadPoolExecutor() as executor:
+            result = list(executor.map(lambda a, b: a + b, [1, 2, 3], gen()))
+
+        assert result == [11, 22, 33]
+
+    def test_map_propagates_caller_context_to_workers(self) -> None:
+        """`submit` copies the caller's context into each worker call.
+
+        Delegating `map` to `Executor.map` (which calls `self.submit` per
+        item) must preserve that behavior.
+        """
+        var: ContextVar[str] = ContextVar("var", default="unset")
+        var.set("from-caller")
+
+        def read_var(_: int) -> str:
+            return var.get()
+
+        with ContextThreadPoolExecutor() as executor:
+            result = list(executor.map(read_var, range(5)))
+
+        assert result == ["from-caller"] * 5
+
+    def test_map_multiple_iterables_stops_at_shortest(self) -> None:
+        with ContextThreadPoolExecutor() as executor:
+            result = list(executor.map(lambda a, b: (a, b), [1, 2, 3, 4], ["a", "b"]))
+
+        assert result == [(1, "a"), (2, "b")]
+
+    def test_map_empty_iterable(self) -> None:
+        with ContextThreadPoolExecutor() as executor:
+            result = list(executor.map(lambda x: x, iter([])))
+
+        assert result == []

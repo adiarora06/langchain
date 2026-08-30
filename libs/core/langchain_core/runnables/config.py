@@ -637,20 +637,24 @@ class ContextThreadPoolExecutor(ThreadPoolExecutor):
 
         Args:
             fn: The function to map.
-            *iterables: The iterables to map over.
+            *iterables: The iterables to map over. May be unsized (e.g.
+                generators), since context copying happens per-submission
+                rather than requiring the length of the first iterable
+                up front.
             timeout: The timeout for the map.
             chunksize: The chunksize for the map.
 
         Returns:
             The iterator for the mapped function.
         """
-        contexts = [copy_context() for _ in range(len(iterables[0]))]  # type: ignore[arg-type]
-
-        def _wrapped_fn(*args: Any) -> T:
-            return contexts.pop().run(fn, *args)
-
+        # `Executor.map` submits one task per set of zipped arguments via
+        # `self.submit(fn, *args)`, which dispatches to the overridden
+        # `submit` above. That means each call already gets its own copied
+        # context, so we can delegate directly instead of preallocating a
+        # context per item (which required `len(iterables[0])` and broke
+        # for generators/other unsized iterables).
         return super().map(
-            _wrapped_fn,
+            fn,
             *iterables,
             **kwargs,
         )
